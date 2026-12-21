@@ -1,8 +1,9 @@
 # Challenge Specifications
 
-Status: v1.1 — incorporates the Phase 0 architecture review corrections
-(2026-12-20). No source code, binaries, or exploits exist yet; this is the
-design layer only.
+Status: v1.2 — incorporates the Phase 0 architecture review corrections
+(2026-12-20) and the Phase 0 audit remediation (2026-12-21, CASCADE's canary
+disclosure model corrected — see §1 and `PHASE_0_AUDIT_REMEDIATION.md`). No
+source code, binaries, or exploits exist yet; this is the design layer only.
 
 ## Roster
 
@@ -31,18 +32,29 @@ NX stays on everywhere.
 **Vulnerability:** an unbounded stack write in the main input routine gives
 return-address control.
 
-**Canary disclosure mechanism** (specified per Phase 0 review — previously
-left vague): the program offers a "session banner" feature that runs
-*before* the vulnerable read. It copies the player's supplied handle into a
-local buffer in the same stack frame, then echoes back a fixed, explicit
-byte count — sized to cover the handle buffer, its padding, and the canary's
-low-order byte — using a length-based write (`write()`/`fwrite()` with an
-explicit count), never a NUL-terminated string function. This matters
-because glibc canaries on x86-64 always have a null first byte specifically
-to block naive string-based leaks (`printf("%s", ...)` would stop there); an
-explicit-length echo sidesteps that. The canary is per-process (randomized
-at program start) but constant for the life of a connection, so one
-echo-leak is valid for the overflow that follows in the same session.
+**Canary disclosure mechanism — corrected (Phase 0 audit, 2026-12-21).** The
+previous wording only accounted for disclosing the canary's low-order byte,
+which is not enough: the full 8-byte canary is what's checked against the
+stack on return, so all 8 bytes — including the 7 genuinely randomized ones,
+not just the known-zero low byte — must become observable. Exact model:
+
+The program offers a "session banner" feature that runs *before* the
+vulnerable read. It reads the player's handle into a local `char` buffer.
+With stack-protector active, GCC's variable reordering places `char`-array
+locals immediately below the canary on the stack by default — that
+placement is *why* the canary can catch an overflow into it, and it's also
+what makes this buffer adjacent to the canary without any special layout
+trick. The banner echo then writes back `sizeof(handle_buf) + 8` raw bytes
+via a length-based `write()`/`fwrite()` call — never a NUL-terminated string
+function — where the extra 8 bytes are exactly the canary's full width.
+Because this is a raw byte dump (length-based, not string-based), **all 8
+canary bytes come back verbatim in one shot**, including the low-order null
+byte that a `printf("%s", ...)`-style leak would have stopped at. The player
+slices the last 8 bytes off the echoed buffer to recover the complete,
+correct canary value — not just its known byte — for the overflow that
+follows in the same connection. The canary is per-process (randomized at
+program start) but constant for the life of that connection, so one
+echo-leak is valid for the rest of the session.
 
 **Path:** echo-leak the canary → leak a libc pointer (a printed GOT entry
 works, since PIE is off and RELRO is only Partial here) to defeat ASLR →

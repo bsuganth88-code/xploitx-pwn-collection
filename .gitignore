@@ -8,6 +8,13 @@ build/
 **/solution/flag.txt
 **/solution/*.priv
 
+# Real flags (deployment secret). Only the .example placeholder is tracked —
+# see FLAG_MANAGEMENT_POLICY.md. This is defense in depth, not the primary
+# control: the real flag should never be written into a git working tree on
+# a machine where `git add .` is run without checking this file first.
+**/secrets/flag.txt
+!**/secrets/flag.txt.example
+
 # Local tooling
 __pycache__/
 .venv/
