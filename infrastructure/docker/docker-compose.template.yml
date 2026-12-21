@@ -6,6 +6,13 @@
 # Local-dev default binds to loopback only; widen to 0.0.0.0 (or omit the
 # host IP) for the actual competition deployment, since reachability is the
 # whole point once it's live — see GITHUB_SETUP_GUIDE.md.
+#
+# Remediation (Phase 0 audit, 2026-12-21): the flag is no longer baked into
+# the image. It is injected at container start as a Compose secret, backed
+# by ./secrets/flag.txt — a file that is NEVER committed (see .gitignore)
+# and never present in the participant-facing package. Local development
+# uses secrets/flag.txt copied from the committed secrets/flag.txt.example
+# (a clearly fake value). See FLAG_MANAGEMENT_POLICY.md for the full model.
 services:
   <challenge-slug>:
     build: .
@@ -22,3 +29,11 @@ services:
     mem_limit: 256m
     cpus: 0.5
     restart: unless-stopped
+    secrets:
+      - source: flag
+        target: /home/ctf/flag.txt
+        mode: 0400
+
+secrets:
+  flag:
+    file: ./secrets/flag.txt

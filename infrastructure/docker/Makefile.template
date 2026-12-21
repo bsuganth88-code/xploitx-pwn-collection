@@ -20,12 +20,20 @@ LDFLAGS  := $(RELRO) $(NX)
 debug: $(SRC)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $(BIN)-debug $(SRC)
 
+# Remediation (Phase 0 audit, 2026-12-21): the interpreter is now set to the
+# ABSOLUTE path /home/ctf/ld.so.2 (where the Dockerfile's WORKDIR places it),
+# not a relative ./ld.so.2. A relative PT_INTERP is resolved by the kernel
+# against the caller's current working directory at exec() time, not the
+# binary's own directory — that is not reliable for socat's direct exec of
+# the binary in the container. This does not break local testing: run-local
+# below invokes the loader directly instead of relying on PT_INTERP at all,
+# so the absolute path baked in here is irrelevant outside the container.
 release: $(SRC)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $(BIN) $(SRC)
 	strip --strip-all $(BIN)
 	cp $$(ldd $(BIN) | grep libc.so | awk '{print $$3}') libc.so.6
 	cp $$(ldd $(BIN) | grep ld-linux | awk '{print $$1}') ld.so.2
-	patchelf --set-interpreter ./ld.so.2 --set-rpath . $(BIN)
+	patchelf --set-interpreter /home/ctf/ld.so.2 --set-rpath /home/ctf $(BIN)
 
 run-local: release
 	./ld.so.2 --library-path . ./$(BIN)
