@@ -1,0 +1,34 @@
+# Template only — copy into challenges/0N-*/challenge/Makefile and fill in
+# CFLAGS/LDFLAGS per that challenge's row in CHALLENGE_SPECIFICATIONS.md's
+# mitigation matrix. The flags below are examples, not a fixed answer.
+
+CC       := gcc
+BIN      := <binary>
+SRC      := challenge.c
+
+# --- mitigation flags: set per-challenge, do not assume these defaults ---
+CANARY   := -fstack-protector-all      # or -fno-stack-protector
+PIE      := -pie -fPIE                 # or -no-pie -fno-PIE
+RELRO    := -Wl,-z,relro,-z,now        # full; use -Wl,-z,relro for partial, -Wl,-z,norelro for none
+NX       := -z noexecstack             # always on for these challenges
+
+CFLAGS   := -O0 -g $(CANARY) $(PIE)
+LDFLAGS  := $(RELRO) $(NX)
+
+.PHONY: debug release run-local clean
+
+debug: $(SRC)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $(BIN)-debug $(SRC)
+
+release: $(SRC)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $(BIN) $(SRC)
+	strip --strip-all $(BIN)
+	cp $$(ldd $(BIN) | grep libc.so | awk '{print $$3}') libc.so.6
+	cp $$(ldd $(BIN) | grep ld-linux | awk '{print $$1}') ld.so.2
+	patchelf --set-interpreter ./ld.so.2 --set-rpath . $(BIN)
+
+run-local: release
+	./ld.so.2 --library-path . ./$(BIN)
+
+clean:
+	rm -f $(BIN) $(BIN)-debug libc.so.6 ld.so.2

@@ -1,0 +1,19 @@
+# Build artifacts
+*.o
+*.out
+build/
+*.core
+
+# Internal-only, never participant-facing
+**/solution/flag.txt
+**/solution/*.priv
+
+# Local tooling
+__pycache__/
+.venv/
+*.pyc
+
+# Editor/OS cruft
+.vscode/
+.idea/
+.DS_Store

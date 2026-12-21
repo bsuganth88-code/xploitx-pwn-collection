@@ -1,0 +1,24 @@
+# Template only — copy into challenges/0N-*/challenge/docker-compose.yml and
+# replace every <placeholder>. Named docker-compose.yml to match this
+# project's established convention (context.md); the modern Compose-v2
+# canonical filename is compose.yaml if you'd rather standardize on that.
+#
+# Local-dev default binds to loopback only; widen to 0.0.0.0 (or omit the
+# host IP) for the actual competition deployment, since reachability is the
+# whole point once it's live — see GITHUB_SETUP_GUIDE.md.
+services:
+  <challenge-slug>:
+    build: .
+    ports:
+      - "127.0.0.1:<port>:<port>"   # change to "<port>:<port>" for competition deployment
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 0.5
+    restart: unless-stopped

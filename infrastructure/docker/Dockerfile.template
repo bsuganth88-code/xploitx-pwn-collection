@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1
+#
+# Template only — copy into challenges/0N-*/challenge/Dockerfile and replace
+# every <placeholder> when a challenge is actually implemented (Phase 1+).
+# No real challenge uses this file directly.
+
+# ---- Stage 1: build ----
+FROM ubuntu:24.04 AS build
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        gcc make patchelf
+WORKDIR /src
+COPY challenge.c Makefile ./
+RUN make release
+# make release must leave: /src/<binary>, /src/libc.so.6, /src/ld.so.2
+# (extracted from this same image — see GITHUB_SETUP_GUIDE.md for the pipeline)
+
+# ---- Stage 2: runtime (minimal, non-root) ----
+FROM ubuntu:24.04 AS runtime
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends socat \
+    && addgroup --system --gid 1001 ctf \
+    && adduser  --system --uid 1001 --ingroup ctf --no-create-home ctf
+
+WORKDIR /home/ctf
+COPY --from=build --chown=1001:1001 /src/<binary> ./<binary>
+COPY --from=build --chown=1001:1001 /src/libc.so.6 ./libc.so.6
+COPY --from=build --chown=1001:1001 /src/ld.so.2   ./ld.so.2
+COPY        --chown=1001:1001 flag.txt ./flag.txt
+RUN chmod 400 flag.txt && chmod 500 <binary>
+
+USER ctf
+EXPOSE <port>
+LABEL org.opencontainers.image.source="https://github.com/<org>/xploitx-pwn-collection" \
+      org.opencontainers.image.description="XploitX challenge: <name> (intentionally vulnerable — CTF use only)"
+
+CMD ["socat", "TCP-LISTEN:<port>,reuseaddr,fork", "EXEC:/home/ctf/<binary>"]
