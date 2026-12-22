@@ -1,0 +1,28 @@
+# Template only - copy to challenges/0N-*/challenge/.dockerignore.
+# The challenge directory is the Docker build context. Anything not listed
+# here is sent to the daemon and can end up in an image layer.
+# Flags and secrets must never enter the build context (FLAG_MANAGEMENT.md).
+
+# Flags / secrets / keys
+flag.txt
+**/flag.txt
+secrets/
+.env
+.env.*
+*.pem
+*.key
+*.priv
+
+# VCS / local noise
+.git
+.gitignore
+.github
+*.md
+__pycache__/
+*.pyc
+
+# Locally built artifacts: the image builds its own (reproducibility)
+*-debug
+*.o
+core
+core.*

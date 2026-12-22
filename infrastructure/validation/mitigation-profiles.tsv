@@ -1,0 +1,19 @@
+# Expected checksec results per challenge, consumed by scripts/validate-all.sh.
+# Derived from the "Mitigation Matrix" in CHALLENGE_SPECIFICATIONS.md, which
+# stays authoritative: change both together. Tab-separated.
+#
+# Columns : challenge_dir  canary  nx  pie  relro  symbols
+# canary  : yes | no
+# nx      : yes | no
+# pie     : yes | no
+# relro   : full | partial | no
+# symbols : yes (not stripped) | no (stripped) | any (not enforced)
+#
+# `any` marks rows where the matrix says "Partial" or "Yes (core logic)",
+# which checksec cannot express. The challenge owner should replace it with an
+# exact value once the binary exists and the stripping policy is final.
+01-stack	yes	yes	no	partial	yes
+02-rop	yes	yes	yes	full	yes
+03-format-string	no	yes	yes	partial	yes
+04-heap	yes	yes	yes	full	any
+05-advanced-elf	yes	yes	yes	partial	any

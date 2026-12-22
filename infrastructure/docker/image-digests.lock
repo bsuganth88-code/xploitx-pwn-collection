@@ -1,0 +1,20 @@
+# Pinned base-image digests (single source of truth).
+#
+# Format:  <image:tag> <sha256:64-hex | UNRESOLVED>
+#
+# Both the build and runtime stages of every Dockerfile must use the SAME
+# digest (FINAL_ARCHITECTURE.md: binary, libc and loader come from one pinned
+# distro). Resolve and write with:   scripts/pin-images.sh
+# Verify Dockerfiles against it with: scripts/check-pins.sh
+#
+# UNRESOLVED (in place of a digest) means none has been verified; check-pins.sh
+# then fails any Dockerfile that uses the image. Do not retype a digest by hand:
+# run scripts/pin-images.sh.
+#
+# Provenance of the current value (2026-12-22): multi-arch OCI index digest for
+# ubuntu:24.04 (build noble-20261214), read from Docker's official
+# docker-library/repo-info repository (commit 5709905,
+# repos/ubuntu/remote/24.04.md) and matched against the Docker Hub layer page
+# for the tag. NOT yet pulled or built by anyone on this branch: the first
+# `docker build` is the registry-side confirmation.
+ubuntu:24.04 sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09

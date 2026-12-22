@@ -1,39 +1,77 @@
-# Template only — copy into challenges/0N-*/challenge/Makefile and fill in
-# CFLAGS/LDFLAGS per that challenge's row in CHALLENGE_SPECIFICATIONS.md's
-# mitigation matrix. The flags below are examples, not a fixed answer.
+# Template only - copy into challenges/0N-*/challenge/Makefile and fill in
+# the mitigation variables from that challenge's row in CHALLENGE_SPECIFICATIONS.md
+# (and infrastructure/validation/mitigation-profiles.tsv). scripts/validate-all.sh
+# fails the build if the produced binary does not match the profile.
 
 CC       := gcc
 BIN      := <binary>
 SRC      := challenge.c
+STRIP    := no          # "Stripped" column of the mitigation matrix: yes | no
+# Where the loader and libc live inside the container. MUST equal the
+# Dockerfile's WORKDIR. The binary's interpreter is the ABSOLUTE path
+# $(RUNTIME_DIR)/ld.so.2 (v1.2 decision, DOCKER_REMEDIATION_NOTES.md section 1).
+RUNTIME_DIR := /home/ctf
 
 # --- mitigation flags: set per-challenge, do not assume these defaults ---
 CANARY   := -fstack-protector-all      # or -fno-stack-protector
 PIE      := -pie -fPIE                 # or -no-pie -fno-PIE
-RELRO    := -Wl,-z,relro,-z,now        # full; use -Wl,-z,relro for partial, -Wl,-z,norelro for none
+# RELRO. Ubuntu 24.04's gcc links PIE binaries with `-z now` by default, so
+# `-Wl,-z,relro` ALONE GIVES FULL RELRO (checked with checksec 2.6.0 on
+# Ubuntu 24.04.5 / gcc 13.3). Be explicit:
+#   Full    : -Wl,-z,relro,-z,now
+#   Partial : -Wl,-z,relro,-z,lazy
+#   None    : -Wl,-z,norelro
+RELRO    := -Wl,-z,relro,-z,now
 NX       := -z noexecstack             # always on for these challenges
 
-CFLAGS   := -O0 -g $(CANARY) $(PIE)
-LDFLAGS  := $(RELRO) $(NX)
+CFLAGS_REL := -O0 $(CANARY) $(PIE)
+CFLAGS_DBG := -O0 -g $(CANARY) $(PIE)
+LDFLAGS    := $(RELRO) $(NX)
 
-.PHONY: debug release run-local clean
+.PHONY: debug release check-loader print-bin run-local clean
 
 debug: $(SRC)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $(BIN)-debug $(SRC)
+	$(CC) $(CFLAGS_DBG) $(LDFLAGS) -o $(BIN)-debug $(SRC)
 
-# Remediation (Phase 0 audit, 2026-12-21): the interpreter is now set to the
-# ABSOLUTE path /home/ctf/ld.so.2 (where the Dockerfile's WORKDIR places it),
-# not a relative ./ld.so.2. A relative PT_INTERP is resolved by the kernel
-# against the caller's current working directory at exec() time, not the
-# binary's own directory — that is not reliable for socat's direct exec of
-# the binary in the container. This does not break local testing: run-local
-# below invokes the loader directly instead of relying on PT_INTERP at all,
-# so the absolute path baked in here is irrelevant outside the container.
+# Builds the binary, extracts the exact libc + loader it was linked against,
+# and rewires the binary to use them from $(RUNTIME_DIR).
+#  - Nothing here executes the freshly built binary (no ldd).
+#  - ld.so.2 is the interpreter named in the binary's own PT_INTERP.
+#  - The interpreter and RUNPATH are ABSOLUTE ($(RUNTIME_DIR)), so the kernel's
+#    execve() works from any working directory inside the container. Outside
+#    the container that path does not exist: run locally through the loader
+#    (`make run-local`, or ./ld.so.2 --library-path . ./<bin>).
 release: $(SRC)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $(BIN) $(SRC)
+	$(CC) $(CFLAGS_REL) $(LDFLAGS) -o $(BIN) $(SRC)
+ifeq ($(STRIP),yes)
 	strip --strip-all $(BIN)
-	cp $$(ldd $(BIN) | grep libc.so | awk '{print $$3}') libc.so.6
-	cp $$(ldd $(BIN) | grep ld-linux | awk '{print $$1}') ld.so.2
-	patchelf --set-interpreter /home/ctf/ld.so.2 --set-rpath /home/ctf $(BIN)
+endif
+	interp="$$(readelf -l $(BIN) | sed -n 's/.*Requesting program interpreter: \(.*\)\]/\1/p')"; \
+	test -n "$$interp" || { echo "no PT_INTERP in $(BIN)" >&2; exit 1; }; \
+	cp -L "$$interp" ld.so.2
+	cp -L "$$($(CC) -print-file-name=libc.so.6)" libc.so.6
+	test -s ld.so.2 && test -s libc.so.6
+	chmod 755 ld.so.2
+	chmod 644 libc.so.6
+	patchelf --set-interpreter $(RUNTIME_DIR)/ld.so.2 --set-rpath $(RUNTIME_DIR) $(BIN)
+	$(MAKE) --no-print-directory check-loader
+
+# Fails if the loader wiring is wrong. `ld.so --list` resolves dependencies
+# without running the program; --library-path . stands in for $(RUNTIME_DIR),
+# which only exists inside the container.
+check-loader:
+	@interp="$$(readelf -l $(BIN) | sed -n 's/.*Requesting program interpreter: \(.*\)\]/\1/p')"; \
+	  test "$$interp" = "$(RUNTIME_DIR)/ld.so.2" \
+	  || { echo "PT_INTERP is '$$interp', expected $(RUNTIME_DIR)/ld.so.2" >&2; exit 1; }
+	@readelf -d $(BIN) | grep -Eq '\((RUNPATH|RPATH)\).*\[$(RUNTIME_DIR)\]' \
+	  || { echo "RUNPATH/RPATH is not $(RUNTIME_DIR)" >&2; exit 1; }
+	@test -x ld.so.2 || { echo "ld.so.2 is missing or not executable" >&2; exit 1; }
+	@./ld.so.2 --library-path . --list ./$(BIN) >/dev/null \
+	  || { echo "loader cannot resolve dependencies of $(BIN)" >&2; exit 1; }
+	@echo "loader wiring OK for $(BIN)"
+
+print-bin:
+	@echo $(BIN)
 
 run-local: release
 	./ld.so.2 --library-path . ./$(BIN)

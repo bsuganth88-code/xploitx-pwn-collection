@@ -1,0 +1,17 @@
+# PROPOSED gitleaks configuration (see CI_CD_PLAN.md). Not executed in the
+# session that wrote it: gitleaks was not available there.
+title = "xploitx"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "xploitx-flag"
+description = "XploitX challenge flag (production-looking value)"
+regex = '''XPLOITX\{[a-z0-9-]+_[0-9a-f]{8}\}'''
+tags = ["flag"]
+
+[rules.allowlist]
+description = "Reserved documentation/test values (scripts/deploy-flag.sh refuses them in production)"
+regexTarget = "match"
+regexes = ['''XPLOITX\{[a-z0-9-]+_(00000000|deadbeef|f7a9c2b1)\}''']

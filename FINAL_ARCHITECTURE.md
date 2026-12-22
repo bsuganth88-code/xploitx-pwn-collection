@@ -52,6 +52,8 @@ before/after reasoning. Current pipeline:
    (`<RESOLVE_AND_PIN_AT_BUILD_TIME>`) — resolving it requires real Docker/
    registry access this session doesn't have; see `DOCKER_REMEDIATION_NOTES.md`
    for the exact command to run.
+   **Update 2026-12-22:** the templates now carry a real digest; value and
+   provenance are in `infrastructure/docker/image-digests.lock`.
 2. From that *same* build-stage image, extract `libc.so.6` and the dynamic
    loader (`ld-linux-x86-64.so.2`, copied in as `ld.so.2`).
 3. `patchelf --set-interpreter /home/ctf/ld.so.2 --set-rpath /home/ctf

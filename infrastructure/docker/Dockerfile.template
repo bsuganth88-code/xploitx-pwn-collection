@@ -1,57 +1,61 @@
-# syntax=docker/dockerfile:1
-#
-# Template only — copy into challenges/0N-*/challenge/Dockerfile and replace
+# Template only - copy into challenges/0N-*/challenge/Dockerfile and replace
 # every <placeholder> when a challenge is actually implemented (Phase 1+).
 # No real challenge uses this file directly.
 #
-# Remediation (Phase 0 audit, 2026-12-21):
-#   - Both stages now pin the base image by digest, not tag — see
-#     DOCKER_REMEDIATION_NOTES.md for why and how to resolve the digest.
-#   - flag.txt is NO LONGER COPY'd into the image. Baking a secret into an
-#     image layer means anyone who obtains the image (not just the running
-#     container) can recover it, and it's one stray `COPY` away from ending
-#     up in a committed layer. The flag now arrives at container start via
-#     a Compose secret — see docker-compose.template.yml and
-#     FLAG_MANAGEMENT_POLICY.md.
+# Infrastructure rules baked into this template (DOCKER_REMEDIATION_NOTES.md,
+# FLAG_MANAGEMENT_POLICY.md and, for the checks, DOCKER_REMEDIATION.md):
+#  * Base image is pinned by digest, the same one in both stages. The value and
+#    its provenance are in image-digests.lock; re-pin only deliberately, with
+#    scripts/pin-images.sh. scripts/check-pins.sh enforces this in CI.
+#  * No `# syntax=docker/dockerfile:1` directive. It makes BuildKit pull a
+#    floating frontend image from Docker Hub at build time, which is an
+#    unpinned input. BuildKit's built-in frontend already supports
+#    `RUN --mount=type=cache` (Docker Engine >= 23).
+#  * The flag is NOT part of the image. It is injected at deploy time as a
+#    read-only file (scripts/deploy-flag.sh + docker-compose secret).
 
 # ---- Stage 1: build ----
-FROM ubuntu:24.04@sha256:<RESOLVE_AND_PIN_AT_BUILD_TIME> AS build
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS build
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
-        gcc make patchelf
+        gcc libc6-dev make patchelf binutils
 WORKDIR /src
 COPY challenge.c Makefile ./
 RUN make release
-# make release must leave: /src/<binary>, /src/libc.so.6, /src/ld.so.2
-# (extracted from this same image — see FINAL_ARCHITECTURE.md for the pipeline).
-# make release also patches <binary>'s interpreter to the ABSOLUTE runtime
-# path /home/ctf/ld.so.2 (see DOCKER_REMEDIATION_NOTES.md — a relative
-# interpreter path is resolved against the caller's CWD at exec() time, not
-# the binary's own location, which is not reliable for socat's direct exec
-# below).
+# `make release` leaves /src/<binary>, /src/libc.so.6, /src/ld.so.2, with the
+# binary patched to the ABSOLUTE interpreter /home/ctf/ld.so.2 and RUNPATH
+# /home/ctf, then runs `make check-loader`. The three files are extracted from
+# THIS image, so they always match each other (see FINAL_ARCHITECTURE.md).
 
 # ---- Stage 2: runtime (minimal, non-root) ----
-FROM ubuntu:24.04@sha256:<RESOLVE_AND_PIN_AT_BUILD_TIME> AS runtime
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS runtime
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends socat \
-    && addgroup --system --gid 1001 ctf \
-    && adduser  --system --uid 1001 --ingroup ctf --no-create-home ctf
+    && groupadd --system --gid 1001 ctf \
+    && useradd  --system --uid 1001 --gid ctf --no-create-home \
+                --shell /usr/sbin/nologin ctf \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
+# WORKDIR must equal RUNTIME_DIR in the Makefile: the binary's interpreter is
+# /home/ctf/ld.so.2. The socat `chdir=` below also sets the working directory
+# for each connection, so a challenge that opens a relative path (flag.txt)
+# does not depend on an inherited cwd either.
 WORKDIR /home/ctf
-COPY --from=build --chown=1001:1001 /src/<binary> ./<binary>
-COPY --from=build --chown=1001:1001 /src/libc.so.6 ./libc.so.6
-COPY --from=build --chown=1001:1001 /src/ld.so.2   ./ld.so.2
-RUN chmod 500 <binary>
-# flag.txt is intentionally absent here — it is mounted at runtime from a
-# Compose secret, target path /home/ctf/flag.txt, mode 0400 (see
-# docker-compose.template.yml). The challenge binary just opens that path;
-# it does not need to know whether the file was baked in or mounted.
+COPY --from=build --chown=1001:1001 /src/<binary>   ./<binary>
+COPY --from=build --chown=1001:1001 /src/libc.so.6  ./libc.so.6
+COPY --from=build --chown=1001:1001 /src/ld.so.2    ./ld.so.2
+RUN chmod 500 ./<binary> && chmod 555 ./ld.so.2 && chmod 444 ./libc.so.6
+# flag.txt is bind-mounted read-only at /home/ctf/flag.txt by docker-compose
+# (secrets:). It is deliberately not COPY'd: files in the build context end up
+# in image layers, and image layers get pushed, cached and shared.
 
-USER ctf
+USER 1001:1001
 EXPOSE <port>
 LABEL org.opencontainers.image.source="https://github.com/<org>/xploitx-pwn-collection" \
-      org.opencontainers.image.description="XploitX challenge: <name> (intentionally vulnerable — CTF use only)"
+      org.opencontainers.image.description="XploitX challenge: <name> (intentionally vulnerable - CTF use only)"
 
-CMD ["socat", "TCP-LISTEN:<port>,reuseaddr,fork", "EXEC:/home/ctf/<binary>"]
+# max-children caps concurrent sessions, -T closes connections idle for 60s,
+# chdir= pins the working directory for the binary.
+CMD ["socat", "-T", "60", "TCP-LISTEN:<port>,reuseaddr,fork,max-children=16", "EXEC:/home/ctf/<binary>,chdir=/home/ctf"]

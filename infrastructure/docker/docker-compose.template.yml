@@ -1,39 +1,78 @@
-# Template only — copy into challenges/0N-*/challenge/docker-compose.yml and
+# Template only - copy into challenges/0N-*/challenge/docker-compose.yml and
 # replace every <placeholder>. Named docker-compose.yml to match this
-# project's established convention (context.md); the modern Compose-v2
-# canonical filename is compose.yaml if you'd rather standardize on that.
+# project's established convention; the Compose-v2 canonical filename is
+# compose.yaml if you would rather standardize on that.
 #
-# Local-dev default binds to loopback only; widen to 0.0.0.0 (or omit the
-# host IP) for the actual competition deployment, since reachability is the
-# whole point once it's live — see GITHUB_SETUP_GUIDE.md.
+# Deploy-time requirements (details: FLAG_MANAGEMENT_POLICY.md, FLAG_MANAGEMENT.md,
+# DOCKER_REMEDIATION.md):
+#   1. scripts/deploy-flag.sh <challenge-dir>   creates ./secrets/flag.txt
+#   2. docker compose up -d --build
+# The flag is never baked into the image, so a missing file cannot silently
+# fall back to a default flag. `docker compose config` only validates the
+# schema and does NOT check that the file exists; run
+# `scripts/deploy-flag.sh <challenge-dir> --check` before `up`.
 #
-# Remediation (Phase 0 audit, 2026-12-21): the flag is no longer baked into
-# the image. It is injected at container start as a Compose secret, backed
-# by ./secrets/flag.txt — a file that is NEVER committed (see .gitignore)
-# and never present in the participant-facing package. Local development
-# uses secrets/flag.txt copied from the committed secrets/flag.txt.example
-# (a clearly fake value). See FLAG_MANAGEMENT_POLICY.md for the full model.
+# BIND_ADDR defaults to loopback. Set BIND_ADDR=0.0.0.0 explicitly for the
+# competition deployment, and then also apply the host egress filter described
+# in DOCKER_REMEDIATION.md (section "Network").
+name: xploitx-<challenge-slug>
+
 services:
   <challenge-slug>:
-    build: .
+    build:
+      context: .
+    user: "1001:1001"            # belt and braces next to the Dockerfile USER
+    init: true                   # reap zombies from forked sessions
     ports:
-      - "127.0.0.1:<port>:<port>"   # change to "<port>:<port>" for competition deployment
+      - "${BIND_ADDR:-127.0.0.1}:${HOST_PORT:-<port>}:<port>"
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,nodev,size=8m
     security_opt:
       - "no-new-privileges:true"
     cap_drop:
       - ALL
-    pids_limit: 64
+    pids_limit: 128              # 16 sessions x (socat child + binary + a shell and tools)
     mem_limit: 256m
+    memswap_limit: 256m          # equal to mem_limit: no swap
     cpus: 0.5
-    restart: unless-stopped
+    ulimits:
+      core: 0                    # no core dumps: crash dumps would be piped to the HOST's core_pattern handler
+      nofile:
+        soft: 256
+        hard: 256
     secrets:
       - source: flag
         target: /home/ctf/flag.txt
-        mode: 0400
+        # No `mode:`/`uid:`/`gid:` on purpose: Docker's Compose reference says they
+        # are silently ignored when the secret comes from a `file:` (it is a bind
+        # mount). Access is therefore set by the HOST file:
+        # scripts/deploy-flag.sh writes it 0444 inside a 0700 directory.
+    networks:
+      - ctf
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/<port>'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
 
 secrets:
   flag:
-    file: ./secrets/flag.txt
+    file: ${FLAG_FILE:-./secrets/flag.txt}   # gitignored; created by scripts/deploy-flag.sh
+
+networks:
+  ctf:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
+    # Do NOT set `internal: true` here: to my knowledge Docker does not publish
+    # ports for containers on internal networks, so the challenge would be
+    # unreachable. Outbound traffic is restricted on the host instead
+    # (DOCKER_REMEDIATION.md, "Network").

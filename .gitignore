@@ -3,15 +3,32 @@
 *.out
 build/
 *.core
+core
+core.*
 
+# ---- Flags and secrets: NEVER commit (see FLAG_MANAGEMENT.md) ----
+# Deployment-time flags live in challenges/*/challenge/secrets/ (created by
+# scripts/deploy-flag.sh, mode 0700 dir / 0444 file) and are never tracked.
+flag.txt
+**/flag.txt
+# Only *.example placeholders under secrets/ may be tracked (FLAG_MANAGEMENT_POLICY.md).
+**/secrets/*
+!**/secrets/*.example
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.priv
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
 # Internal-only, never participant-facing
 **/solution/flag.txt
-**/solution/*.priv
 
-# Real flags (deployment secret). Only the .example placeholder is tracked —
-# see FLAG_MANAGEMENT_POLICY.md. This is defense in depth, not the primary
-# control: the real flag should never be written into a git working tree on
-# a machine where `git add .` is run without checking this file first.
+# Real flags (deployment secret). Only the .example placeholder is tracked -
+# see FLAG_MANAGEMENT_POLICY.md. Defense in depth, not the primary control.
 **/secrets/flag.txt
 !**/secrets/flag.txt.example
 

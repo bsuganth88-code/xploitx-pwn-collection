@@ -61,6 +61,11 @@ the first real build (Phase 1), and re-pin deliberately (not automatically)
 whenever you intend to move to a newer base image — never let it drift
 silently.
 
+**Update 2026-12-22 (infrastructure PR):** both template `FROM` lines are now
+pinned. The value and where it was read from are in
+`infrastructure/docker/image-digests.lock`; it has not yet been pulled or
+built. Re-pin with `scripts/pin-images.sh`. See `DOCKER_REMEDIATION.md`.
+
 ## Not covered here
 
 Flag handling (no longer part of the image at all) is in
