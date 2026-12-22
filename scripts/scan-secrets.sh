@@ -2,6 +2,7 @@
 # Repository secret scan with no external dependencies (git + grep -P).
 # Catches: real-looking XploitX flags, private-key blocks, common token shapes,
 # and tracked files whose names say "secret" (flag.txt, *.pem, *.key, .env ...).
+# Tracked *.example placeholders (e.g. secrets/flag.txt.example) are allowed.
 # It prints file:line and the rule name only, never the matched text.
 #
 #   scripts/scan-secrets.sh             scan tracked files in the working tree
@@ -45,9 +46,9 @@ scan_tree() { # $1 = revision or "" for the working tree
     while IFS= read -r l; do report "$rule" "$(printf '%s' "$l" | awk -F: -v r="$rev" '{ if (r != "") print $1":"$2":"$3; else print $1":"$2 }')"; done <<< "$out"
   done
   if [ -z "$rev" ]; then
-    out="$(git ls-files | grep -E "$NAME_RE" || true)"
+    out="$(git ls-files | grep -E "$NAME_RE" | grep -Ev '\.example$' || true)"
   else
-    out="$(git ls-tree -r --name-only "$rev" | grep -E "$NAME_RE" || true)"
+    out="$(git ls-tree -r --name-only "$rev" | grep -E "$NAME_RE" | grep -Ev '\.example$' || true)"
   fi
   while IFS= read -r l; do
     if [ -n "$l" ]; then report "secret-like-filename" "${rev:+${rev:0:12}:}$l"; fi

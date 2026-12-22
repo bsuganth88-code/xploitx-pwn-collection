@@ -53,7 +53,12 @@ is_reserved() {
   return 1
 }
 
+# Committed fake value from secrets/flag.txt.example (FLAG_MANAGEMENT_POLICY.md).
+# Accepted only with --dev, so it can never be deployed as a production flag.
+DEV_PLACEHOLDER='XPLOITX{this_is_a_fake_local_test_flag_replace_me}'
+
 validate_flag() {
+  if [ "$dev" -eq 1 ] && [ "$1" = "$DEV_PLACEHOLDER" ]; then return 0; fi
   [[ "$1" =~ $FLAG_RE ]] || die "flag does not match XPLOITX{<slug>_<8 hex>}" 65
   if [ "$dev" -eq 0 ] && is_reserved "$1"; then
     die "flag uses a reserved documentation/test value; generate a new one (or pass --dev for local testing)" 65

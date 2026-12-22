@@ -1,41 +1,40 @@
 # Docker Remediation
 
-What changed in `infrastructure/docker/` and `scripts/`, why, and how it was checked.
-Evidence labels (EXECUTED / STATIC / NOT RUN) are defined in [INFRASTRUCTURE_AUDIT.md](INFRASTRUCTURE_AUDIT.md).
+What this branch changes in `infrastructure/docker/` and `scripts/`, why, and how it was checked. It builds on the v1.2 policy in
+`DOCKER_REMEDIATION_NOTES.md`. Evidence labels (EXECUTED / STATIC / NOT RUN) are defined in [INFRASTRUCTURE_AUDIT.md](INFRASTRUCTURE_AUDIT.md).
 
-## 1. Image pinning (INF-01): tooling done, digest NOT resolved
+## 1. Image pinning (INF-01): pinned, not yet pulled
 
-- `infrastructure/docker/image-digests.lock` is the single source of truth. Entry: `ubuntu:24.04 UNRESOLVED`.
-- Templates use `FROM ubuntu:24.04@sha256:REPLACE_WITH_DIGEST` for **both** stages. That string is an invalid image reference, so
-  `docker build` fails until it is replaced. An unpinned image cannot be built by accident.
-- `scripts/check-pins.sh` (EXECUTED in tests) fails when a `FROM` has no digest or a malformed one, a digest differs from the lockfile,
-  a stage references an unlisted image, or a `# syntax=` frontend is not digest-pinned. A `FROM <earlier stage>` is handled correctly.
-  `--require-resolved` additionally fails while the lockfile says `UNRESOLVED`.
-- `scripts/pin-images.sh` resolves the multi-arch index digest, re-resolves it by digest, requires a `linux/amd64` manifest, writes the
-  lockfile and rewrites every `FROM`. **The resolve step was NOT RUN** (no registry access). The rewrite function was tested with a synthetic
-  digest. After running it, compare the digest with a second source (Canonical's published image or the registry UI) before committing.
-- The `# syntax=docker/dockerfile:1` line was removed: it pulls a floating frontend image from Docker Hub. BuildKit's built-in frontend supports `RUN --mount=type=cache`.
+Both stages of the Dockerfile template use:
 
-To finish this item (needs registry access):
-
-```bash
-scripts/pin-images.sh --dry-run     # resolve and verify only
-scripts/pin-images.sh               # write lockfile + rewrite FROM lines
-scripts/check-pins.sh --require-resolved
 ```
+ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+```
+
+This is the multi-arch OCI **index** digest (build `noble-20261214`, includes `linux/amd64`, whose own manifest is `sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a`).
+
+**How it was verified:** read over git from Docker's official [`docker-library/repo-info`](https://github.com/docker-library/repo-info/blob/master/repos/ubuntu/remote/24.04.md)
+(commit `5709905`) and matched against the [Docker Hub layer page](https://hub.docker.com/layers/library/ubuntu/24.04/) for the tag.
+**What that does not prove:** nobody on this branch has pulled or built it, because the registry was unreachable. The first `docker build` is the registry-side confirmation. A digest pull is content-addressed, so it either yields exactly this image or fails.
+
+- `infrastructure/docker/image-digests.lock` is the single source of truth and records this provenance.
+- `scripts/check-pins.sh` (EXECUTED) fails when a `FROM` has no digest, a placeholder or a malformed one, differs from the lockfile,
+  references an unlisted image, or a `# syntax=` frontend is not digest-pinned. `FROM <earlier stage>` is handled. `--require-resolved` passes on this branch.
+- `scripts/pin-images.sh` is for deliberate re-pins: it resolves the index digest, re-resolves it by digest, requires a `linux/amd64` manifest, writes the
+  lockfile and rewrites every `FROM`. **Its registry step is NOT RUN**; its rewrite function is tested, and was used to apply the value above.
+- The `# syntax=docker/dockerfile:1` line was removed: it pulls a floating frontend image. BuildKit's built-in frontend supports `RUN --mount=type=cache`.
+
+A pinned base still gets security fixes only when someone re-pins. Do that before each event, then rebuild and re-verify every exploit.
 
 ## 2. ELF loader path (INF-02): EXECUTED natively
 
-Observed with a benign program on Ubuntu 24.04:
-
-- Original wiring (`PT_INTERP=./ld.so.2`, RUNPATH `.`): runs in the bundle directory; from any other directory **exit 127 "required file not found"**.
-- New `release` target: extracts the loader named in the binary's own `PT_INTERP` and the matching libc (without executing the binary), copies with `cp -L`
-  (dereferences the `/lib64` symlink), patches to `--set-interpreter ./ld.so.2 --set-rpath '$ORIGIN'`, then runs `make check-loader`.
-- `check-loader` fails unless `PT_INTERP` is exactly `./ld.so.2`, RUNPATH/RPATH is `$ORIGIN`, `ld.so.2` is executable, and
-  `./ld.so.2 --list ./<bin>` resolves (`--list` does not run the program). Negative cases (missing loader, wrong RUNPATH, wrong interpreter) fail in the tests.
-- Deployment cannot depend on an inherited cwd: Dockerfile `WORKDIR /home/ctf` **and** `socat ... EXEC:/home/ctf/<bin>,chdir=/home/ctf`. A native socat run
-  with `chdir=` started the fixture (EXECUTED; not a container run).
-- Relative interpreter trade-off: see the audit ("Design decision for you").
+- Original v1.1 wiring (`PT_INTERP=./ld.so.2`): runs only from the bundle directory; elsewhere **exit 127 "required file not found"**.
+- v1.2 made the interpreter absolute (`/home/ctf/ld.so.2`, RUNPATH `/home/ctf`). Kept. The Makefile names it `RUNTIME_DIR`, which must equal the Dockerfile `WORKDIR`.
+- `release` reads the loader name from the binary's own `PT_INTERP`, copies it and the matching libc with `cp -L` (no `ldd`, so nothing executes the binary), patches, then runs `make check-loader`.
+- `check-loader` fails unless `PT_INTERP` is `$(RUNTIME_DIR)/ld.so.2`, RUNPATH/RPATH is `$(RUNTIME_DIR)`, `ld.so.2` is executable, and
+  `./ld.so.2 --library-path . --list ./<bin>` resolves (`--list` does not run the program). Negative cases fail in the tests.
+- Tested as root with the fixture staged at `/home/ctf`: direct execution works from `/` and `/var`, and through `socat ... chdir=`. This is **not** a container run.
+- Outside the container `./<bin>` exits 127 by design. Use `make run-local` or `./ld.so.2 --library-path . ./<bin>`, and say so in each challenge README.
 
 ## 3. Build flags (INF-05, INF-06): EXECUTED
 
@@ -45,62 +44,61 @@ Observed with a benign program on Ubuntu 24.04:
 | Partial RELRO | `-Wl,-z,relro,-z,lazy` (`-Wl,-z,relro` alone gives **Full** with PIE) |
 | No RELRO | `-Wl,-z,norelro` |
 
-`infrastructure/validation/mitigation-profiles.tsv` encodes the matrix from `CHALLENGE_SPECIFICATIONS.md`; `validate-all.sh` compares checksec output
-with it. Rows 04 and 05 use `symbols = any` because the matrix says "Partial" and "Yes (core logic)", which checksec cannot express: tighten them once the binaries exist.
+Checked with the toolchain on Ubuntu 24.04.5 (gcc 13.3), not inside the pinned image. `validate-all.sh` re-checks every built binary.
+`infrastructure/validation/mitigation-profiles.tsv` encodes the matrix in `CHALLENGE_SPECIFICATIONS.md`. Rows 04 and 05 use `symbols = any` because the matrix says "Partial" and "Yes (core logic)", which checksec cannot express: tighten them once the binaries exist.
 
 ## 4. Dockerfile template
 
 | Change | Reason |
 |---|---|
-| Flag not `COPY`'d | Image layers are cached, pushed and shared (INF-03) |
+| Flag not `COPY`'d (v1.2) | Image layers are cached, pushed and shared (INF-03) |
 | `USER 1001:1001` numeric | Lets tooling prove non-root without resolving names |
-| `chmod 500` binary, `555` loader, `444` libc | Minimal modes; everything owned by the unprivileged user |
+| `chmod 500` binary, `555` loader, `444` libc | Minimal modes |
 | `find / -xdev -perm /6000 -type f -exec chmod a-s {} +` | Remove setuid/setgid bits (NOT RUN) |
 | `libc6-dev binutils` explicit in build stage | The Makefile needs `readelf` and libc headers |
-| socat `-T 60`, `max-children=16`, `chdir=` | Idle and session limits; no inherited-cwd dependency |
+| socat `-T 60`, `max-children=16`, `chdir=` | Idle and session limits; no inherited-cwd dependency for relative paths such as `flag.txt` |
 
 ## 5. Compose template review
 
-Rendered with placeholders filled and checked with `docker compose config` (schema only, EXECUTED). Everything under "enforcement" is NOT RUN.
+Rendered with placeholders filled and checked with `docker compose config` (schema only, EXECUTED). Everything about enforcement is NOT RUN.
 
 | Area | Setting | Notes |
 |---|---|---|
 | Privileges | `user: "1001:1001"`, `cap_drop: [ALL]`, `no-new-privileges`, no `privileged`, no Docker socket, no host mounts except the single flag file | socat on a port above 1024 needs no capability. Default seccomp/AppArmor profiles stay on (never set `unconfined`). |
-| Filesystem | `read_only: true`, `/tmp` tmpfs `noexec,nosuid,nodev,size=8m`, flag bind-mounted read-only | Challenges that need to write elsewhere must add a specific tmpfs, not drop `read_only`. |
-| Resources | `pids_limit: 128`, `mem_limit` = `memswap_limit` = 256m, `cpus: 0.5`, `ulimits` `nofile` 256 and `core: 0` | `core: 0` matters in a pwn lab: core pipes are handled by the **host** `core_pattern`. `nproc` is deliberately not set (it is per-uid across the host). Values are starting points; load-test them. |
-| Network | dedicated bridge, `enable_icc: "false"`, bind `127.0.0.1` by default via `BIND_ADDR` | Widening to `0.0.0.0` is an explicit env choice. |
+| Filesystem | `read_only: true`, `/tmp` tmpfs `noexec,nosuid,nodev,size=8m`, flag mounted as a secret | A challenge that must write elsewhere should add a specific tmpfs, not drop `read_only`. |
+| Resources | `pids_limit: 128`, `mem_limit` = `memswap_limit` = 256m, `cpus: 0.5`, `ulimits` `nofile` 256 and `core: 0` | `core: 0` matters in a pwn lab: core pipes are handled by the **host** `core_pattern`. `nproc` is deliberately unset (it counts per uid across the host). Load-test these values. |
+| Network | dedicated bridge, `enable_icc: "false"`, bind `127.0.0.1` unless `BIND_ADDR` says otherwise | Ports follow the plan: 13371 to 13375. |
 | Operations | `init: true`, healthcheck (TCP connect, 30 s), `json-file` log rotation 10 MB × 3, `restart: unless-stopped` | The healthcheck spawns one short session per probe. |
-| Flag | `secrets:` file → `/home/ctf/flag.txt` | See FLAG_MANAGEMENT.md. |
+| Flag | `secrets:` file → `/home/ctf/flag.txt`, no `mode:` | Docker's [Compose reference](https://docs.docker.com/reference/compose-file/container-spec.md): `uid`, `gid`, `mode` are ignored for `file:` sources (bind mount). See FLAG_MANAGEMENT.md. |
 
-### Network: what Compose cannot do
+### Network: restricting outbound traffic
 
 Do not set `internal: true` on the network: to my knowledge Docker does not publish ports from internal networks, so the challenge would be unreachable
-(not tested here). Outbound traffic from a published-port container is therefore restricted on the **host**. Sketch, **untested**; adapt the bridge name:
+(not confirmed by the docs I checked, and not tested). Restrict outbound traffic on the **host** instead. Sketch, **untested**; adapt the names:
 
 ```bash
 BR="br-$(docker network inspect -f '{{printf "%.12s" .Id}}' xploitx-<slug>_ctf)"
 sudo iptables -I DOCKER-USER -i "$BR" ! -o "$BR" -m conntrack --ctstate NEW -j DROP
 ```
 
-This drops new connections *initiated by* the container to anything outside its bridge, and leaves replies to published-port clients alone. Also verify IPv6 on the daemon.
-Until this is in place, treat a compromised challenge container as able to make outbound connections.
+It drops new connections *initiated by* the container to anything outside its bridge and leaves replies to clients alone. It does not cover traffic to the host itself (that goes through `INPUT`), and IPv6 needs its own rule if enabled.
+Until a filter is in place, treat a compromised challenge container as able to make outbound connections.
 
 ## 6. `validate-all.sh` and `build-all.sh` (INF-04, INF-12): EXECUTED
 
-Original defects: the `[ -f glob ]` test errored on multiple matches and hid it; checksec ran with `|| true` on a glob of every file; nothing required the binary
-to exist; a missing checksec skipped silently.
+| Situation | v1.1 | v1.2 | This branch |
+|---|---|---|---|
+| Challenge dir has no binary | exit 0 (reproduced) | fails | fails |
+| checksec or docker missing | skipped | fails up front | exit 2 up front |
+| checksec exits non-zero | ignored | fails | fails |
+| checksec prints nothing or non-JSON | passed | passed | fails |
+| Mitigations differ from the matrix | not compared | not compared | fails |
+| Binary selection | glob of every file | first executable found (`ld.so.2` also qualifies) | `make print-bin` |
+| Wrong loader wiring | not checked | not checked | fails |
+| `COPY` of a flag, `.dockerignore` gaps, tracked flag path | not checked | not checked | fails |
+| Half-filled challenge directory | skipped | skipped unless it has a Dockerfile | fails |
+| Nothing to validate | exit 0 | exit 0 | exit 3 unless `XPLOITX_ALLOW_EMPTY=1` |
 
-| Situation | Old | New |
-|---|---|---|
-| Challenge dir has no binary | exit 0 (reproduced) | FAIL |
-| checksec missing | skipped | exit 2 before any work |
-| checksec exits non-zero / prints nothing / prints non-JSON | passed | FAIL |
-| Mitigations differ from the matrix | not compared | FAIL |
-| Wrong loader wiring | not checked | FAIL |
-| `COPY` of a flag, `.dockerignore` missing flag/secrets entries, tracked flag path | not checked | FAIL |
-| Directory with stray files but no Makefile/Dockerfile | skipped | FAIL (half-implemented) |
-| Nothing to validate | exit 0 | exit 3 unless `XPLOITX_ALLOW_EMPTY=1` |
-| Single-stage run (`--static` or `--docker`) | n/a | summary states which stage was **not** run |
-
-`--docker` builds each image, requires a non-root `Config.User`, and lists `/home/ctf` with `ls` (not the challenge) to prove the flag is not in the image. **NOT RUN.**
-Exploit scripts are never executed by these scripts. A shellcheck pass also removed a `printf | grep -q` under `pipefail` that could have missed a flag in the image.
+The v1.2 column is from reading the script, except the first and binary-selection rows, which were also run against a fixture.
+A `--static` or `--docker` run states in its summary which stage was **not** run. `--docker` builds each image, requires a non-root `Config.User`, and lists `/home/ctf` with `ls` (not the challenge) to prove the flag is not in the image. **NOT RUN.**
+Exploit scripts are never executed by these scripts; `QA_REQUIREMENTS.md` keeps that a human step.

@@ -11,7 +11,9 @@ core.*
 # scripts/deploy-flag.sh, mode 0700 dir / 0444 file) and are never tracked.
 flag.txt
 **/flag.txt
-**/secrets/
+# Only *.example placeholders under secrets/ may be tracked (FLAG_MANAGEMENT_POLICY.md).
+**/secrets/*
+!**/secrets/*.example
 .env
 .env.*
 !.env.example
@@ -24,6 +26,11 @@ id_rsa*
 id_ed25519*
 # Internal-only, never participant-facing
 **/solution/flag.txt
+
+# Real flags (deployment secret). Only the .example placeholder is tracked -
+# see FLAG_MANAGEMENT_POLICY.md. Defense in depth, not the primary control.
+**/secrets/flag.txt
+!**/secrets/flag.txt.example
 
 # Local tooling
 __pycache__/

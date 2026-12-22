@@ -23,7 +23,7 @@ apply_pin() {
   local image="$1" digest="$2" file="$3" esc
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "refusing malformed digest '$digest'" >&2; return 1; }
   esc="${image//./\\.}"
-  sed -E -i "s#^(FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?)${esc}(@sha256:[A-Za-z0-9_]+)?([[:space:]]|\$)#\\1${image}@${digest}\\4#" "$file"
+  sed -E -i "s#^(FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?)${esc}(@sha256:[^[:space:]]+)?([[:space:]]|\$)#\\1${image}@${digest}\\4#" "$file"
 }
 
 resolve_digest() {

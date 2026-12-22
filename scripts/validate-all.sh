@@ -2,7 +2,8 @@
 # Validates every implemented challenge. Fail-closed: a missing file, missing
 # binary, missing tool, unparseable checksec output or profile mismatch is a
 # FAILURE, never a skip. Does NOT run exploits (that stays a per-challenge,
-# human-reviewed step: see CONTRIBUTING.md and the PR template).
+# human-reviewed step: see CONTRIBUTING.md and the PR template). Implements the
+# fail-closed policy in QA_REQUIREMENTS.md.
 #
 #   scripts/validate-all.sh [--all|--static|--docker]
 #
@@ -106,8 +107,8 @@ static_checks() {
     grep -Eq '^(\*\*/)?flag\.txt$' "$dir/.dockerignore" || fail ".dockerignore does not exclude flag.txt"
     grep -Eq '^secrets/?$' "$dir/.dockerignore" || fail ".dockerignore does not exclude secrets/"
   fi
-  if [ -n "$(git ls-files -- "$dir/flag.txt" "$dir/secrets" 2>/dev/null)" ]; then
-    fail "a flag or secrets path is tracked by git under $dir"
+  if [ -n "$(git ls-files -- "$dir/flag.txt" "$dir/secrets" 2>/dev/null | grep -Ev '\.example$' || true)" ]; then
+    fail "a flag or secrets path (other than a *.example placeholder) is tracked by git under $dir"
   fi
   [ ! -f "$dir/Dockerfile" ] || scripts/check-pins.sh --file "$dir/Dockerfile" >/dev/null \
     || fail "Dockerfile base images are not pinned/consistent (run scripts/check-pins.sh --file $dir/Dockerfile)"

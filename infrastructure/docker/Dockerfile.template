@@ -2,9 +2,10 @@
 # every <placeholder> when a challenge is actually implemented (Phase 1+).
 # No real challenge uses this file directly.
 #
-# Infrastructure rules baked into this template (see DOCKER_REMEDIATION.md):
-#  * Base image is pinned by digest. `sha256:REPLACE_WITH_DIGEST` is an
-#    intentionally invalid reference: `docker build` fails until you run
+# Infrastructure rules baked into this template (DOCKER_REMEDIATION_NOTES.md,
+# FLAG_MANAGEMENT_POLICY.md and, for the checks, DOCKER_REMEDIATION.md):
+#  * Base image is pinned by digest, the same one in both stages. The value and
+#    its provenance are in image-digests.lock; re-pin only deliberately, with
 #    scripts/pin-images.sh. scripts/check-pins.sh enforces this in CI.
 #  * No `# syntax=docker/dockerfile:1` directive. It makes BuildKit pull a
 #    floating frontend image from Docker Hub at build time, which is an
@@ -14,7 +15,7 @@
 #    read-only file (scripts/deploy-flag.sh + docker-compose secret).
 
 # ---- Stage 1: build ----
-FROM ubuntu:24.04@sha256:REPLACE_WITH_DIGEST AS build
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS build
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
@@ -23,12 +24,12 @@ WORKDIR /src
 COPY challenge.c Makefile ./
 RUN make release
 # `make release` leaves /src/<binary>, /src/libc.so.6, /src/ld.so.2, with the
-# binary patched to PT_INTERP=./ld.so.2 and RUNPATH=$ORIGIN, then runs
-# `make check-loader`. The three files are extracted from THIS image, so they
-# always match each other (see FINAL_ARCHITECTURE.md).
+# binary patched to the ABSOLUTE interpreter /home/ctf/ld.so.2 and RUNPATH
+# /home/ctf, then runs `make check-loader`. The three files are extracted from
+# THIS image, so they always match each other (see FINAL_ARCHITECTURE.md).
 
 # ---- Stage 2: runtime (minimal, non-root) ----
-FROM ubuntu:24.04@sha256:REPLACE_WITH_DIGEST AS runtime
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS runtime
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends socat \
@@ -37,10 +38,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
                 --shell /usr/sbin/nologin ctf \
     && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
-# The binary's PT_INTERP is the RELATIVE path ./ld.so.2, so it only starts when
-# the process working directory is the directory holding ld.so.2. WORKDIR sets
-# it for `docker run`, and the socat `chdir=` below sets it explicitly for each
-# connection, so nothing depends on an inherited cwd.
+# WORKDIR must equal RUNTIME_DIR in the Makefile: the binary's interpreter is
+# /home/ctf/ld.so.2. The socat `chdir=` below also sets the working directory
+# for each connection, so a challenge that opens a relative path (flag.txt)
+# does not depend on an inherited cwd either.
 WORKDIR /home/ctf
 COPY --from=build --chown=1001:1001 /src/<binary>   ./<binary>
 COPY --from=build --chown=1001:1001 /src/libc.so.6  ./libc.so.6
@@ -56,5 +57,5 @@ LABEL org.opencontainers.image.source="https://github.com/<org>/xploitx-pwn-coll
       org.opencontainers.image.description="XploitX challenge: <name> (intentionally vulnerable - CTF use only)"
 
 # max-children caps concurrent sessions, -T closes connections idle for 60s,
-# chdir= pins the working directory required by the relative loader path.
+# chdir= pins the working directory for the binary.
 CMD ["socat", "-T", "60", "TCP-LISTEN:<port>,reuseaddr,fork,max-children=16", "EXEC:/home/ctf/<binary>,chdir=/home/ctf"]

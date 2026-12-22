@@ -45,7 +45,7 @@ jobs:
           cd /tmp/render && docker compose config -q
       - name: Lint Dockerfile template with hadolint
         run: |
-          sed 's/sha256:REPLACE_WITH_DIGEST/sha256:0000000000000000000000000000000000000000000000000000000000000000/g; s/<binary>/bin/g; s/<port>/13371/g; s/<org>/o/; s/<name>/n/' \
+          sed 's/<binary>/bin/g; s/<port>/13371/g; s/<org>/o/; s/<name>/n/' \
             infrastructure/docker/Dockerfile.template > /tmp/Dockerfile.rendered
           docker run --rm -i hadolint/hadolint < /tmp/Dockerfile.rendered
 
@@ -64,13 +64,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Dockerfiles use the digests in image-digests.lock
-        run: scripts/check-pins.sh
-      - name: Template keeps the placeholder form
-        run: scripts/check-pins.sh --file infrastructure/docker/Dockerfile.template --template
-      - name: Lockfile fully resolved (release branches only)
-        if: startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/main'
+      - name: Lockfile fully resolved and challenge Dockerfiles match it
         run: scripts/check-pins.sh --require-resolved
+      - name: Template matches the lockfile too
+        run: scripts/check-pins.sh --file infrastructure/docker/Dockerfile.template
 
   secrets:
     runs-on: ubuntu-24.04

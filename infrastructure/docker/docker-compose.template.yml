@@ -3,7 +3,8 @@
 # project's established convention; the Compose-v2 canonical filename is
 # compose.yaml if you would rather standardize on that.
 #
-# Deploy-time requirements (details: DOCKER_REMEDIATION.md, FLAG_MANAGEMENT.md):
+# Deploy-time requirements (details: FLAG_MANAGEMENT_POLICY.md, FLAG_MANAGEMENT.md,
+# DOCKER_REMEDIATION.md):
 #   1. scripts/deploy-flag.sh <challenge-dir>   creates ./secrets/flag.txt
 #   2. docker compose up -d --build
 # The flag is never baked into the image, so a missing file cannot silently
@@ -43,6 +44,10 @@ services:
     secrets:
       - source: flag
         target: /home/ctf/flag.txt
+        # No `mode:`/`uid:`/`gid:` on purpose: Docker's Compose reference says they
+        # are silently ignored when the secret comes from a `file:` (it is a bind
+        # mount). Access is therefore set by the HOST file:
+        # scripts/deploy-flag.sh writes it 0444 inside a 0700 directory.
     networks:
       - ctf
     healthcheck:

@@ -4,7 +4,7 @@
 |---|---|---|
 | 0 | Architecture + specs + corrections + repo scaffolding (this round) | Explicit approval before Phase 1 — **pending** |
 | 1 | CASCADE: design → implement → self-test → review → QA | Approval before Phase 2 |
-| 2 | GADGETSMITH (includes the `ret2csu` verification step, `CHALLENGE_SPECIFICATIONS.md` §2) | Approval before Phase 3 |
+| 2 | GADGETSMITH (includes the `ret2csu` verification step, `CHALLENGE_SPECIFICATIONS.md` §2) | Approval before Phase 3 + **workload/pace checkpoint** (`TEAM_RESPONSIBILITY_MATRIX.md`) |
 | 3 | ECHO CHAMBER | Approval before Phase 4 |
 | 4 | PHANTOM ALLOCATOR (corrected design, §4) | Approval before Phase 5 |
 | 5 | GHOST LINKER | Approval before Phase 6 |

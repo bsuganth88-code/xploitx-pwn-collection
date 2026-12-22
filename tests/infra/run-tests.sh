@@ -51,7 +51,7 @@ make_fixture() {
 int main(void){ char b[64]; setvbuf(stdout,NULL,_IONBF,0); puts("fixture ready"); if(fgets(b,sizeof b,stdin)) printf("echo: %s",b); return 0; }
 EOF
   sed "s/<binary>/fixbin/g; s/^PIE      := .*/PIE      := $pie/; s/^RELRO    := .*/RELRO    := -Wl,-z,relro,-z,$relro/" "$t/Makefile.template" > "$d/Makefile"
-  sed "s/sha256:REPLACE_WITH_DIGEST/$FAKE_DIGEST/g; s/<binary>/fixbin/g; s/<port>/13371/g; s/<org>/example/; s/<name>/fixture/" "$t/Dockerfile.template" > "$d/Dockerfile"
+  sed "s/sha256:[0-9a-f]\\{64\\}/$FAKE_DIGEST/g; s/<binary>/fixbin/g; s/<port>/13371/g; s/<org>/example/; s/<name>/fixture/" "$t/Dockerfile.template" > "$d/Dockerfile"
   sed "s/<challenge-slug>/fixture/g; s/<port>/13371/g" "$t/docker-compose.template.yml" > "$d/docker-compose.yml"
   cp "$t/dockerignore.template" "$d/.dockerignore"
   ( cd "$r" && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm fixture )
@@ -82,6 +82,9 @@ expect_rc 1 "wrong RUNPATH (not \$ORIGIN) fails the loader check"       validate
 cp "$D/fixbin" "$D/fixbin.hold"; patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 "$D/fixbin"
 expect_rc 1 "wrong PT_INTERP fails the loader check"                    validate "$R" --static; mv "$D/fixbin.hold" "$D/fixbin"
 expect_rc 0 "restored fixture passes again"                             validate "$R" --static
+mkdir -p "$D/secrets"; echo 'XPLOITX{this_is_a_fake_local_test_flag_replace_me}' > "$D/secrets/flag.txt.example"; ( cd "$R" && git add challenges/01-stack/challenge/secrets/flag.txt.example )
+expect_rc 0 "a tracked secrets/flag.txt.example placeholder is allowed"  validate "$R" --static
+( cd "$R" && git rm -q -f --cached challenges/01-stack/challenge/secrets/flag.txt.example ); rm -f "$D/secrets/flag.txt.example"; rmdir "$D/secrets"
 
 # checksec failure modes via shims placed first on PATH
 SH="$WORK/shim"; mkdir -p "$SH"
@@ -106,11 +109,13 @@ expect_rc 1 "half-implemented challenge (stray file only) fails"        validate
 
 echo "### check-pins.sh"
 P="$(new_repo pins)"; T="$P/infrastructure/docker/Dockerfile.template"
-expect_rc 0 "template with placeholder passes in --template mode"       bash -c "cd '$P' && scripts/check-pins.sh --file infrastructure/docker/Dockerfile.template --template"
-expect_rc 1 "template with placeholder fails in strict mode"            bash -c "cd '$P' && scripts/check-pins.sh --file infrastructure/docker/Dockerfile.template"
-sed "s/sha256:REPLACE_WITH_DIGEST/$FAKE_DIGEST/g" "$T" > "$P/ok.Dockerfile"
+sed 's/sha256:[0-9a-f]\{64\}/sha256:<RESOLVE_AND_PIN_AT_BUILD_TIME>/' "$T" > "$P/ph.Dockerfile"
+expect_rc 0 "placeholder form passes only in --template mode"           bash -c "cd '$P' && scripts/check-pins.sh --file ph.Dockerfile --template"
+expect_rc 1 "placeholder form fails in strict mode"                     bash -c "cd '$P' && scripts/check-pins.sh --file ph.Dockerfile"
+expect_rc 0 "the real template matches the real lockfile, fully resolved" bash -c "cd '$SRC_ROOT' && scripts/check-pins.sh --require-resolved --file infrastructure/docker/Dockerfile.template"
+sed "s/sha256:[0-9a-f]\\{64\\}/$FAKE_DIGEST/g" "$T" > "$P/ok.Dockerfile"
 expect_rc 0 "Dockerfile with lockfile digest passes (build+runtime FROM)" bash -c "cd '$P' && scripts/check-pins.sh --file ok.Dockerfile"
-sed "s/sha256:REPLACE_WITH_DIGEST/$OTHER_DIGEST/g" "$T" > "$P/diff.Dockerfile"
+sed "s/sha256:[0-9a-f]\\{64\\}/$OTHER_DIGEST/g" "$T" > "$P/diff.Dockerfile"
 expect_rc 1 "digest different from lockfile fails"                      bash -c "cd '$P' && scripts/check-pins.sh --file diff.Dockerfile"
 printf 'FROM ubuntu:24.04\n' > "$P/tag.Dockerfile"
 expect_rc 1 "tag-only FROM fails"                                       bash -c "cd '$P' && scripts/check-pins.sh --file tag.Dockerfile"
@@ -145,12 +150,18 @@ expect_rc 0  "reserved value allowed with --dev"                        bash -c 
 expect_rc 65 "malformed flag refused"                                   bash -c "cd '$F' && echo 'FLAG{nope}' | scripts/deploy-flag.sh 01-stack --rotate --from-stdin"
 expect_rc 64 "path traversal in challenge name refused"                 bash -c "cd '$F' && scripts/deploy-flag.sh ../../etc"
 expect_rc 65 "--check rejects a reserved value in a deployed file"      bash -c "cd '$F' && scripts/deploy-flag.sh 01-stack --check"
+PH='XPLOITX{this_is_a_fake_local_test_flag_replace_me}'
+expect_rc 65 "committed dev placeholder refused without --dev"          bash -c "cd '$F' && echo '$PH' | scripts/deploy-flag.sh 01-stack --rotate --from-stdin"
+expect_rc 0  "committed dev placeholder accepted with --dev"            bash -c "cd '$F' && echo '$PH' | scripts/deploy-flag.sh 01-stack --rotate --from-stdin --dev"
+expect_rc 0  "--check --dev accepts the deployed dev placeholder"       bash -c "cd '$F' && scripts/deploy-flag.sh 01-stack --check --dev"
 ( cd "$F" && scripts/deploy-flag.sh 01-stack --rotate >/dev/null && git add -f challenges/01-stack/challenge/secrets/flag.txt )
 expect_rc 66 "--check fails when the flag file is tracked by git"       bash -c "cd '$F' && scripts/deploy-flag.sh 01-stack --check"
 
 echo "### scan-secrets.sh"
 S="$(new_repo scan)"
 expect_rc 0 "clean repository passes"                                   bash -c "cd '$S' && scripts/scan-secrets.sh"
+mkdir -p "$S/x/secrets"; echo 'XPLOITX{this_is_a_fake_local_test_flag_replace_me}' > "$S/x/secrets/flag.txt.example"; ( cd "$S" && git add x/secrets/flag.txt.example )
+expect_rc 0 "a tracked secrets/flag.txt.example placeholder is not a finding" bash -c "cd '$S' && scripts/scan-secrets.sh"
 printf 'see XPLOITX{stack_00000000} and XPLOITX{stack_deadbeef}\n' > "$S/docs.md"; ( cd "$S" && git add docs.md )
 expect_rc 0 "reserved documentation flags are allowed"                  bash -c "cd '$S' && scripts/scan-secrets.sh"
 # Synthetic secrets are assembled at runtime so no literal secret-shaped text is committed.
@@ -170,14 +181,24 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   sed 's/<challenge-slug>/example/g; s/<port>/13371/g; s/<binary>/fixbin/g' "$SRC_ROOT/infrastructure/docker/docker-compose.template.yml" > "$C/docker-compose.yml"
   expect_rc 0 "docker compose config accepts the rendered template (schema only)" bash -c "cd '$C' && docker compose config -q"
 else skp "docker compose config (docker/compose plugin not available)"; fi
-if command -v socat >/dev/null 2>&1; then
-  D="$R/challenges/01-stack/challenge"; PORT=$((40000 + RANDOM % 20000))
-  socat -T 5 "TCP-LISTEN:$PORT,bind=127.0.0.1,reuseaddr,fork,max-children=4" "EXEC:$D/fixbin,chdir=$D" & SP=$!
-  sleep 0.5
-  got="$( ( exec 3<>/dev/tcp/127.0.0.1/$PORT; echo hi >&3; timeout 3 cat <&3 ) 2>/dev/null )"
-  kill "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
-  case "$got" in *"echo: hi"*) ok "socat EXEC with chdir= starts the relative-loader binary from any caller cwd (native, not in a container)" ;; *) nok "socat chdir smoke (got '$got')" ;; esac
-else skp "socat smoke test (socat not installed)"; fi
+D="$R/challenges/01-stack/challenge"
+echo "### local run through the loader, and direct execution at the runtime path"
+expect_rc 0   "run-local style invocation (loader + --library-path .) works outside the container" bash -c "cd '$D' && echo hi | ./ld.so.2 --library-path . ./fixbin | grep -q 'echo: hi'"
+expect_rc 127 "direct ./bin outside the container fails (interpreter /home/ctf/ld.so.2 absent): documented, expected" bash -c "[ ! -e /home/ctf/ld.so.2 ] && cd '$D' && echo hi | ./fixbin"
+if [ "$(id -u)" = 0 ] && [ ! -e /home/ctf ]; then
+  mkdir -p /home/ctf && cp "$D/fixbin" "$D/ld.so.2" "$D/libc.so.6" /home/ctf/
+  expect_rc 0 "direct exec at /home/ctf works from cwd=/"           bash -c "cd / && echo hi | /home/ctf/fixbin | grep -q 'echo: hi'"
+  expect_rc 0 "direct exec at /home/ctf works from another cwd"      bash -c "cd /var && echo hi | /home/ctf/fixbin | grep -q 'echo: hi'"
+  if command -v socat >/dev/null 2>&1; then
+    PORT=$((40000 + RANDOM % 20000))
+    socat -T 5 "TCP-LISTEN:$PORT,bind=127.0.0.1,reuseaddr,fork,max-children=4" "EXEC:/home/ctf/fixbin,chdir=/home/ctf" & SP=$!
+    sleep 0.5
+    got="$( ( exec 3<>/dev/tcp/127.0.0.1/$PORT; echo hi >&3; timeout 3 cat <&3 ) 2>/dev/null )"
+    kill "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
+    case "$got" in *"echo: hi"*) ok "socat EXEC (T/max-children/chdir options) serves the fixture natively (not a container)" ;; *) nok "socat smoke (got '$got')" ;; esac
+  else skp "socat smoke test (socat not installed)"; fi
+  rm -f /home/ctf/fixbin /home/ctf/ld.so.2 /home/ctf/libc.so.6; rmdir /home/ctf
+else skp "direct exec at /home/ctf and socat smoke (needs root and no existing /home/ctf)"; fi
 
 echo
 echo "tests: passed=$pass failed=$fail skipped=$skip"

@@ -6,7 +6,7 @@
 #   scripts/check-pins.sh --require-resolved also fail if the lockfile has UNRESOLVED entries
 #   scripts/check-pins.sh --file <Dockerfile> [--template]
 #                                            one file; --template also accepts the
-#                                            REPLACE_WITH_DIGEST placeholder
+#                                            <RESOLVE_AND_PIN_AT_BUILD_TIME> placeholder
 #
 # This script only reads files: it cannot tell whether a digest exists in a
 # registry (scripts/pin-images.sh does that). It enforces that a real digest is
@@ -75,7 +75,7 @@ check_file() {
   while IFS= read -r line; do
     n=$((n + 1))
     # FROM [--platform=x] image[@digest] [AS name]
-    if [[ ! "$line" =~ ^FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?([^[:space:]@]+)(@(sha256:[A-Za-z0-9_]+))?([[:space:]]+[Aa][Ss][[:space:]]+([A-Za-z0-9_.-]+))?[[:space:]]*$ ]]; then
+    if [[ ! "$line" =~ ^FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?([^[:space:]@]+)(@(sha256:[^[:space:]]+))?([[:space:]]+[Aa][Ss][[:space:]]+([A-Za-z0-9_.-]+))?[[:space:]]*$ ]]; then
       bad "$file: unparseable FROM line: $line"
       continue
     fi
@@ -94,8 +94,8 @@ check_file() {
     fi
     if [ -z "$digest" ]; then
       bad "$file: FROM $image has no @sha256 digest (tags are mutable)"
-    elif [ "$digest" = "sha256:REPLACE_WITH_DIGEST" ]; then
-      if [ "$template" -ne 1 ]; then bad "$file: FROM $image still has the REPLACE_WITH_DIGEST placeholder"; fi
+    elif [ "$digest" = "sha256:<RESOLVE_AND_PIN_AT_BUILD_TIME>" ]; then
+      if [ "$template" -ne 1 ]; then bad "$file: FROM $image still has the <RESOLVE_AND_PIN_AT_BUILD_TIME> placeholder"; fi
     elif [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
       bad "$file: FROM $image has a malformed digest '$digest'"
     elif [ -z "${lock[$image]:-}" ]; then
