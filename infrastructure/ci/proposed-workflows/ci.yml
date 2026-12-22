@@ -1,0 +1,105 @@
+# PROPOSED workflow - not active. To adopt: copy to .github/workflows/ci.yml
+# (see CI_CD_PLAN.md for the preconditions and the branch-protection settings).
+# Statically checked with actionlint and yamllint; never executed on GitHub.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read          # nothing in this workflow needs write access
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Remove XPLOITX_ALLOW_EMPTY once the first challenge lands (Phase 1). While
+  # it is set, build/validate jobs print a NOTICE instead of failing on an
+  # empty challenges/ tree.
+  XPLOITX_ALLOW_EMPTY: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install linters
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck yamllint
+      - name: shellcheck scripts and tests
+        run: shellcheck -x -S warning scripts/*.sh scripts/lib/*.sh tests/infra/run-tests.sh
+      - name: yamllint compose template and workflows
+        run: |
+          yamllint -d '{extends: relaxed, rules: {line-length: disable}}' \
+            infrastructure/docker/docker-compose.template.yml infrastructure/ci/proposed-workflows
+      - name: Render templates and validate Compose schema
+        run: |
+          mkdir -p /tmp/render/secrets
+          echo 'XPLOITX{example_00000000}' > /tmp/render/secrets/flag.txt
+          sed 's/<challenge-slug>/example/g; s/<port>/13371/g' \
+            infrastructure/docker/docker-compose.template.yml > /tmp/render/docker-compose.yml
+          cd /tmp/render && docker compose config -q
+      - name: Lint Dockerfile template with hadolint
+        run: |
+          sed 's/sha256:REPLACE_WITH_DIGEST/sha256:0000000000000000000000000000000000000000000000000000000000000000/g; s/<binary>/bin/g; s/<port>/13371/g; s/<org>/o/; s/<name>/n/' \
+            infrastructure/docker/Dockerfile.template > /tmp/Dockerfile.rendered
+          docker run --rm -i hadolint/hadolint < /tmp/Dockerfile.rendered
+
+  infra-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools used by the tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends checksec patchelf socat
+      - name: Infrastructure regression tests
+        run: tests/infra/run-tests.sh
+
+  pins:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dockerfiles use the digests in image-digests.lock
+        run: scripts/check-pins.sh
+      - name: Template keeps the placeholder form
+        run: scripts/check-pins.sh --file infrastructure/docker/Dockerfile.template --template
+      - name: Lockfile fully resolved (release branches only)
+        if: startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/main'
+        run: scripts/check-pins.sh --require-resolved
+
+  secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the history scan needs every commit
+      - name: Built-in scanner (flags, private keys, tokens, secret-like filenames), full history
+        run: scripts/scan-secrets.sh --history
+      - name: gitleaks (second opinion, pinned release)
+        env:
+          GITLEAKS_VERSION: "8.18.4"   # verify the version and checksum before enabling
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tgz
+          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+          /tmp/gitleaks detect --source . --config infrastructure/ci/gitleaks.toml --redact --no-banner
+
+  build-and-validate:
+    runs-on: ubuntu-24.04
+    needs: [pins]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev make patchelf binutils checksec python3
+      - name: Build every implemented challenge
+        run: scripts/build-all.sh
+      - name: Static validation (loader wiring, checksec vs profile, flag hygiene)
+        run: scripts/validate-all.sh --static
+      - name: Docker validation (build, non-root user, no flag in image)
+        run: scripts/validate-all.sh --docker

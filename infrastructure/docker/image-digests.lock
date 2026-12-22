@@ -1,0 +1,14 @@
+# Pinned base-image digests (single source of truth).
+#
+# Format:  <image:tag> <sha256:64-hex | UNRESOLVED>
+#
+# Both the build and runtime stages of every Dockerfile must use the SAME
+# digest (FINAL_ARCHITECTURE.md: binary, libc and loader come from one pinned
+# distro). Resolve and write with:   scripts/pin-images.sh
+# Verify Dockerfiles against it with: scripts/check-pins.sh
+#
+# UNRESOLVED means no digest has been verified yet. It is deliberate: it makes
+# scripts/check-pins.sh fail for any Dockerfile that uses the image and makes
+# `docker build` fail on the template placeholder, so an unpinned image cannot
+# ship by accident. Never type a digest in by hand; run scripts/pin-images.sh.
+ubuntu:24.04 UNRESOLVED

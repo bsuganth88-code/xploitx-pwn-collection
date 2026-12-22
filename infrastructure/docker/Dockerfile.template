@@ -1,39 +1,60 @@
-# syntax=docker/dockerfile:1
-#
-# Template only — copy into challenges/0N-*/challenge/Dockerfile and replace
+# Template only - copy into challenges/0N-*/challenge/Dockerfile and replace
 # every <placeholder> when a challenge is actually implemented (Phase 1+).
 # No real challenge uses this file directly.
+#
+# Infrastructure rules baked into this template (see DOCKER_REMEDIATION.md):
+#  * Base image is pinned by digest. `sha256:REPLACE_WITH_DIGEST` is an
+#    intentionally invalid reference: `docker build` fails until you run
+#    scripts/pin-images.sh. scripts/check-pins.sh enforces this in CI.
+#  * No `# syntax=docker/dockerfile:1` directive. It makes BuildKit pull a
+#    floating frontend image from Docker Hub at build time, which is an
+#    unpinned input. BuildKit's built-in frontend already supports
+#    `RUN --mount=type=cache` (Docker Engine >= 23).
+#  * The flag is NOT part of the image. It is injected at deploy time as a
+#    read-only file (scripts/deploy-flag.sh + docker-compose secret).
 
 # ---- Stage 1: build ----
-FROM ubuntu:24.04 AS build
+FROM ubuntu:24.04@sha256:REPLACE_WITH_DIGEST AS build
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
-        gcc make patchelf
+        gcc libc6-dev make patchelf binutils
 WORKDIR /src
 COPY challenge.c Makefile ./
 RUN make release
-# make release must leave: /src/<binary>, /src/libc.so.6, /src/ld.so.2
-# (extracted from this same image — see GITHUB_SETUP_GUIDE.md for the pipeline)
+# `make release` leaves /src/<binary>, /src/libc.so.6, /src/ld.so.2, with the
+# binary patched to PT_INTERP=./ld.so.2 and RUNPATH=$ORIGIN, then runs
+# `make check-loader`. The three files are extracted from THIS image, so they
+# always match each other (see FINAL_ARCHITECTURE.md).
 
 # ---- Stage 2: runtime (minimal, non-root) ----
-FROM ubuntu:24.04 AS runtime
+FROM ubuntu:24.04@sha256:REPLACE_WITH_DIGEST AS runtime
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends socat \
-    && addgroup --system --gid 1001 ctf \
-    && adduser  --system --uid 1001 --ingroup ctf --no-create-home ctf
+    && groupadd --system --gid 1001 ctf \
+    && useradd  --system --uid 1001 --gid ctf --no-create-home \
+                --shell /usr/sbin/nologin ctf \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
+# The binary's PT_INTERP is the RELATIVE path ./ld.so.2, so it only starts when
+# the process working directory is the directory holding ld.so.2. WORKDIR sets
+# it for `docker run`, and the socat `chdir=` below sets it explicitly for each
+# connection, so nothing depends on an inherited cwd.
 WORKDIR /home/ctf
-COPY --from=build --chown=1001:1001 /src/<binary> ./<binary>
-COPY --from=build --chown=1001:1001 /src/libc.so.6 ./libc.so.6
-COPY --from=build --chown=1001:1001 /src/ld.so.2   ./ld.so.2
-COPY        --chown=1001:1001 flag.txt ./flag.txt
-RUN chmod 400 flag.txt && chmod 500 <binary>
+COPY --from=build --chown=1001:1001 /src/<binary>   ./<binary>
+COPY --from=build --chown=1001:1001 /src/libc.so.6  ./libc.so.6
+COPY --from=build --chown=1001:1001 /src/ld.so.2    ./ld.so.2
+RUN chmod 500 ./<binary> && chmod 555 ./ld.so.2 && chmod 444 ./libc.so.6
+# flag.txt is bind-mounted read-only at /home/ctf/flag.txt by docker-compose
+# (secrets:). It is deliberately not COPY'd: files in the build context end up
+# in image layers, and image layers get pushed, cached and shared.
 
-USER ctf
+USER 1001:1001
 EXPOSE <port>
 LABEL org.opencontainers.image.source="https://github.com/<org>/xploitx-pwn-collection" \
-      org.opencontainers.image.description="XploitX challenge: <name> (intentionally vulnerable — CTF use only)"
+      org.opencontainers.image.description="XploitX challenge: <name> (intentionally vulnerable - CTF use only)"
 
-CMD ["socat", "TCP-LISTEN:<port>,reuseaddr,fork", "EXEC:/home/ctf/<binary>"]
+# max-children caps concurrent sessions, -T closes connections idle for 60s,
+# chdir= pins the working directory required by the relative loader path.
+CMD ["socat", "-T", "60", "TCP-LISTEN:<port>,reuseaddr,fork,max-children=16", "EXEC:/home/ctf/<binary>,chdir=/home/ctf"]
